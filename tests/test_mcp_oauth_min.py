@@ -3,7 +3,7 @@
 Provider-level cycle plus HTTP-level flow through the mounted walletMcp http app
 (simulates OpenCode: authorize -> login -> code -> token -> Bearer MCP call ->
 refresh -> revoke). PKCE-S256, client_secret and redirect checks are enforced
-by the SDK handlers; these tests pin the closed-client behavior on top.
+by the SDK handlers; these tests pin registration and scope behavior on top.
 """
 
 import base64
@@ -123,16 +123,24 @@ async def test_full_cycle_provider_level(dbSession, monkeypatch):
         assert stale.status_code == 400 and "invalid_grant" in stale.text
 
 
-async def test_closed_client_and_scopes(dbSession, monkeypatch):
+async def test_register_client_and_scopes(dbSession, monkeypatch):
     provider = _use_test_env(monkeypatch, dbSession)
     assert await provider.get_client("unknown") is None
     from mcp.server.auth.provider import AuthorizeError
+    from mcp.shared.auth import OAuthClientInformationFull
 
     client = await provider.get_client(CLIENT_ID)
     with pytest.raises(AuthorizeError):
         await provider.authorize(client, _params(scopes=["admin"]))
-    with pytest.raises(RuntimeError):
-        await provider.register_client(client)
+    publicClient = OAuthClientInformationFull(
+        client_id="dcr-static-pin",
+        redirect_uris=[AnyUrl(REDIRECT_URI)],
+        token_endpoint_auth_method="none",
+        grant_types=["authorization_code", "refresh_token"],
+        scope="wallet",
+    )
+    await provider.register_client(publicClient)
+    assert await provider.get_client("dcr-static-pin") == publicClient
 
 
 async def test_empty_secret_refuses_authorize(dbSession, monkeypatch):
