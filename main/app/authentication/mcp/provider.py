@@ -6,9 +6,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastmcp.server.auth import AccessToken, MultiAuth, OAuthProvider
-from mcp.server.auth.provider import AuthorizationParams, AuthorizeError, RefreshToken
-from mcp.server.auth.routes import cors_middleware
-from mcp.server.auth.settings import RevocationOptions
+from mcp.server.auth.handlers.metadata import MetadataHandler
+from mcp.server.auth.provider import AuthorizationParams, AuthorizeError, RefreshToken, RegistrationError
+from mcp.server.auth.routes import build_metadata, cors_middleware
+from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOptions
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyHttpUrl, AnyUrl
 from starlette.datastructures import FormData
@@ -56,6 +57,9 @@ class SoloOAuthProvider(OAuthProvider):
             issuer_url=f"{Config.USER.MCP_PUBLIC_BASE_URL.rstrip('/')}/",
             required_scopes=[WALLET_SCOPE],
             revocation_options=RevocationOptions(enabled=True),
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True, valid_scopes=[WALLET_SCOPE], default_scopes=[WALLET_SCOPE]
+            ),
         )
         self.authlibStore = OAuthStore()
         self.authlibServer = MansaAuthorizationServer(self.authlibStore)
@@ -79,13 +83,21 @@ class SoloOAuthProvider(OAuthProvider):
         )
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        stored = self.authlibStore.clients.get(client_id)
+        if stored is not None:
+            return stored
         client = self.buildClient()
         if client is not None and client_id == client.client_id:
             return client
         return None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        raise RuntimeError("client registration closed: single static client only")
+        if not client_info.client_id:
+            raise RegistrationError("invalid_client_metadata", "client_id is required")
+        scopes = (client_info.scope or "").split()
+        if any(scope != WALLET_SCOPE for scope in scopes):
+            raise RegistrationError("invalid_client_metadata", f"unsupported scope: {scopes}")
+        self.authlibStore.clients[client_info.client_id] = client_info
 
     def get_routes(self, mcp_path: str | None = None) -> list[Route]:
         routes = super().get_routes(mcp_path)
@@ -107,6 +119,29 @@ class SoloOAuthProvider(OAuthProvider):
                         "/revoke",
                         endpoint=cors_middleware(self.revokeEndpoint, ["POST", "OPTIONS"]),
                         methods=["POST", "OPTIONS"],
+                    )
+                )
+            elif path == "/.well-known/oauth-authorization-server" and isinstance(route, Route):
+                metadata = build_metadata(
+                    self.base_url,
+                    self.service_documentation_url,
+                    self.client_registration_options or ClientRegistrationOptions(),
+                    self.revocation_options or RevocationOptions(),
+                )
+                metadata.issuer = self.issuer_url
+                metadata.token_endpoint_auth_methods_supported = ["client_secret_post", "client_secret_basic", "none"]
+                metadata.revocation_endpoint_auth_methods_supported = [
+                    "client_secret_post",
+                    "client_secret_basic",
+                    "none",
+                ]
+                rebuilt.append(
+                    Route(
+                        path=route.path,
+                        endpoint=cors_middleware(MetadataHandler(metadata).handle, ["GET", "OPTIONS"]),
+                        methods=route.methods or ["GET", "OPTIONS"],
+                        name=route.name,
+                        include_in_schema=route.include_in_schema,
                     )
                 )
             else:
