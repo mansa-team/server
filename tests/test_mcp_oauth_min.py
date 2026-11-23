@@ -835,3 +835,84 @@ def test_http_bearer_only_call_without_tool_arg_200(dbSession, monkeypatch):
         )
         assert authed.status_code == 200, authed.text
         assert "PETR4" in authed.text
+
+
+async def test_dcr_public_client_full_flow(dbSession, monkeypatch):
+    """Tiny MCP client: /register -> authorize -> login -> code -> token -> refresh, no secret."""
+    provider = _use_test_env(monkeypatch, dbSession)
+    userId, _ = _seed_user(dbSession)
+    dcrRedirect = "http://127.0.0.1:8099/callback"
+    with TestClient(_http_app(), raise_server_exceptions=False) as httpClient:
+        registered = httpClient.post(
+            "/register",
+            json={
+                "redirect_uris": [dcrRedirect],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "scope": "wallet",
+                "client_name": "dcr-test",
+            },
+        )
+        assert registered.status_code == 201, registered.text
+        dcrClient = registered.json()
+        dcrClientId = dcrClient["client_id"]
+        assert dcrClient["token_endpoint_auth_method"] == "none"
+        assert dcrClient.get("client_secret") is None
+
+        wrongRedirect = httpClient.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": dcrClientId,
+                "redirect_uri": "http://localhost:8080/callback",
+                "code_challenge": CHALLENGE,
+                "code_challenge_method": "S256",
+                "state": "dcr-state",
+                "scope": "wallet",
+            },
+            follow_redirects=False,
+        )
+        assert wrongRedirect.status_code == 400
+
+        authorize = httpClient.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": dcrClientId,
+                "redirect_uri": dcrRedirect,
+                "code_challenge": CHALLENGE,
+                "code_challenge_method": "S256",
+                "state": "dcr-state",
+                "scope": "wallet",
+            },
+            follow_redirects=False,
+        )
+        assert authorize.status_code == 302, authorize.text
+        requestId = parse_qs(urlparse(authorize.headers["location"]).query)["request_id"][0]
+        login = _login_post(httpClient, requestId)
+        assert login.status_code == 302, login.text
+        code = parse_qs(urlparse(login.headers["location"]).query)["code"][0]
+
+        minted = httpClient.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": dcrRedirect,
+                "client_id": dcrClientId,
+                "code_verifier": VERIFIER,
+            },
+        )
+        assert minted.status_code == 200, minted.text
+        tokens = minted.json()
+        assert tokens["scope"] == "wallet" and tokens["refresh_token"]
+        access = await provider.load_access_token(tokens["access_token"])
+        assert access is not None and access.subject == str(userId)
+
+        rotated = httpClient.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": dcrClientId},
+        )
+        assert rotated.status_code == 200, rotated.text
+        assert rotated.json()["refresh_token"] != tokens["refresh_token"]
