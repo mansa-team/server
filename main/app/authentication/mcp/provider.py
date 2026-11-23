@@ -122,6 +122,8 @@ class SoloOAuthProvider(OAuthProvider):
                     )
                 )
             elif path == "/.well-known/oauth-authorization-server" and isinstance(route, Route):
+                assert self.base_url is not None
+                assert self.issuer_url is not None
                 metadata = build_metadata(
                     self.base_url,
                     self.service_documentation_url,
