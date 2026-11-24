@@ -46,8 +46,8 @@ class TestRevokeAllExcept:
     def test_signature_and_behavior(self):
         assert list(inspect.signature(SessionManager.revokeAllExcept).parameters) == [
             "db",
-            "user_id",
-            "keep_session_id",
+            "userId",
+            "keepSessionId",
         ]
         db = MagicMock()
         assert SessionManager.revokeAllExcept(db, 7, "keep-1") is None
