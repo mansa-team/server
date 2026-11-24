@@ -32,7 +32,6 @@ oauthTokenValidator = MansaJWTValidator()
 
 
 def authenticateAccessToken(db: Session, token: str) -> tuple[dict, User] | None:
-    """Validate an access token once, returning its claims and the loaded user."""
     raw = rawClaims(token)
     if str(raw.get("jti") or "") in REVOKED_ACCESS_JTIS:
         return None
@@ -92,7 +91,6 @@ def resolveSessionIdentity(db: Session, token: str) -> tuple[int, str] | None:
 
 
 def verifyWalletUser(db: Session, token: str | None) -> dict:
-    """Build the wallet identity from a validated token, without a second User query."""
     try:
         raw = (token or "").strip().removeprefix("Bearer ").strip()
         if not raw:
