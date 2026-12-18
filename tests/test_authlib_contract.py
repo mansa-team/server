@@ -120,6 +120,7 @@ class TestAuthlibGrantEngine:
         assert set(MansaRefreshTokenGrant.TOKEN_ENDPOINT_AUTH_METHODS) == {
             "client_secret_basic",
             "client_secret_post",
+            "none",
         }
         # A refresh credential is bound to its issuing client.
         client = StaticClient("opencode", "contract-secret", [resourceUrl()])

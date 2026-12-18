@@ -127,14 +127,14 @@ class SessionManager:
         return count
 
     @staticmethod
-    def revokeAllExcept(db: Session, user_id: int, keep_session_id: str) -> None:
+    def revokeAllExcept(db: Session, userId: int, keepSessionId: str) -> None:
         db.query(UserSession).filter(
-            UserSession.userId == user_id,
-            UserSession.sessionId != str(keep_session_id),
+            UserSession.userId == userId,
+            UserSession.sessionId != str(keepSessionId),
             UserSession.isActive.is_(True),
         ).update({UserSession.isActive: False}, synchronize_session=False)
         db.commit()
-        logger.info("Revoked all sessions for user %s except %s", user_id, redactSessionId(keep_session_id))
+        logger.info("Revoked all sessions for user %s except %s", userId, redactSessionId(keepSessionId))
 
     @staticmethod
     def updateLastActive(db: Session, sessionId: str) -> bool:

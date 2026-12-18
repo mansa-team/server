@@ -15,6 +15,7 @@ from authlib.oauth2.rfc7009 import RevocationEndpoint
 from authlib.oauth2.rfc7636 import CodeChallenge
 from authlib.oauth2.rfc9068 import JWTBearerTokenGenerator
 from joserfc.jwk import OctKey
+from mcp.shared.auth import OAuthClientInformationFull
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from config import Config, LOCALHOST_ADDRESSES
@@ -26,6 +27,8 @@ from main.app.authentication.constants import (
     WALLET_SCOPE,
 )
 from main.app.authentication.verifier import REVOKED_ACCESS_JTIS, oauthTokenValidator, resourceUrl
+
+CLIENT_AUTH_METHODS = ["client_secret_basic", "client_secret_post", "none"]
 
 
 @dataclass
@@ -90,11 +93,15 @@ class StaticClient:
         clientSecret: str,
         redirectUris: list[str] | None = None,
         resource: str | None = None,
+        tokenEndpointAuthMethod: str = "client_secret_post",
+        registered: bool = False,
     ):
         self.clientId = clientId
         self.clientSecret = clientSecret
         self.redirectUris = redirectUris or []
         self.resource = resource
+        self.tokenEndpointAuthMethod = tokenEndpointAuthMethod
+        self.registered = registered
 
     def get_client_id(self) -> str:
         return self.clientId
@@ -110,6 +117,8 @@ class StaticClient:
             return False
         if redirectUri in self.redirectUris:
             return True
+        if self.registered:
+            return False
         try:
             parsed = urlparse(redirectUri)
             host = (parsed.hostname or "").strip("[]").lower()
@@ -123,7 +132,9 @@ class StaticClient:
         return secrets.compare_digest(secret or "", self.clientSecret)
 
     def check_endpoint_auth_method(self, method: str, endpoint: str) -> bool:
-        return method in ("client_secret_basic", "client_secret_post", "none")
+        if self.registered:
+            return method == self.tokenEndpointAuthMethod and method in CLIENT_AUTH_METHODS
+        return method in CLIENT_AUTH_METHODS
 
     def check_response_type(self, responseType: str) -> bool:
         return responseType == "code"
@@ -136,11 +147,23 @@ class OAuthStore:
     def __init__(self) -> None:
         self.codes: dict[str, CodeRecord] = {}
         self.refreshTokens: dict[str, RefreshRecord] = {}
+        self.clients: dict[str, OAuthClientInformationFull] = {}
 
     def clear(self) -> None:
         self.codes.clear()
         self.refreshTokens.clear()
+        self.clients.clear()
         REVOKED_ACCESS_JTIS.clear()
+
+
+def staticClientFromInfo(clientInfo: OAuthClientInformationFull) -> StaticClient:
+    return StaticClient(
+        clientId=clientInfo.client_id,
+        clientSecret=clientInfo.client_secret or "",
+        redirectUris=[str(uri) for uri in (clientInfo.redirect_uris or [])],
+        tokenEndpointAuthMethod=clientInfo.token_endpoint_auth_method or "client_secret_post",
+        registered=True,
+    )
 
 
 class FastAPIStyleRequest(OAuth2Request):
@@ -190,7 +213,7 @@ class MansaTokenGenerator(JWTBearerTokenGenerator):
 
 
 class MansaAuthorizationCodeGrant(AuthorizationCodeGrant):
-    TOKEN_ENDPOINT_AUTH_METHODS = ["client_secret_basic", "client_secret_post"]
+    TOKEN_ENDPOINT_AUTH_METHODS = ["client_secret_basic", "client_secret_post", "none"]
 
     def save_authorization_code(self, code: str, request: FastAPIStyleRequest) -> None:
         store: OAuthStore = self.server.store
@@ -228,7 +251,7 @@ class MansaAuthorizationCodeGrant(AuthorizationCodeGrant):
 
 class MansaRefreshTokenGrant(RefreshTokenGrant):
     INCLUDE_NEW_REFRESH_TOKEN = True
-    TOKEN_ENDPOINT_AUTH_METHODS = ["client_secret_basic", "client_secret_post"]
+    TOKEN_ENDPOINT_AUTH_METHODS = ["client_secret_basic", "client_secret_post", "none"]
 
     def authenticate_refresh_token(self, refreshToken: str) -> RefreshRecord | None:
         store: OAuthStore = self.server.store
@@ -254,7 +277,7 @@ class AccessRevocationRecord:
 
 
 class MansaRevocationEndpoint(RevocationEndpoint):
-    CLIENT_AUTH_METHODS = ["client_secret_basic", "client_secret_post"]
+    CLIENT_AUTH_METHODS = ["client_secret_basic", "client_secret_post", "none"]
 
     def query_token(self, tokenString: str, tokenTypeHint: str | None) -> RefreshRecord | AccessRevocationRecord | None:
         store: OAuthStore = self.server.store
@@ -274,8 +297,6 @@ class MansaRevocationEndpoint(RevocationEndpoint):
             if token.jti:
                 REVOKED_ACCESS_JTIS.add(token.jti)
             return
-        # Keep the record so the provider can revoke the backing DB session;
-        # revoked=True already blocks refresh-token reuse.
         token.revoked = True
 
 
@@ -289,6 +310,9 @@ class MansaAuthorizationServer(AuthorizationServer):
         self.register_token_generator("default", MansaTokenGenerator())
 
     def query_client(self, client_id: str) -> StaticClient | None:
+        stored = self.store.clients.get(client_id)
+        if stored is not None:
+            return staticClientFromInfo(stored)
         clientId = Config.USER.MCP_OAUTH_CLIENT_ID
         secret = Config.USER.MCP_OAUTH_CLIENT_SECRET
         if not clientId or not secret or client_id != clientId:
